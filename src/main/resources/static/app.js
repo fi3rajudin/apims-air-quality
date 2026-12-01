@@ -40,6 +40,7 @@ function formatTime(value) {
 }
 
 function getApiStatus(api, fallbackStatus = '') {
+    if (api == null || api === '') return 'N/A';
     const value = Number(api);
 
     if (!Number.isFinite(value)) {

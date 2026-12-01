@@ -52,4 +52,40 @@ class DoeApimsServiceTest {
         assertThat(reading.readingTime().getOffset()).isEqualTo(ZoneOffset.ofHours(8));
         assertThat(reading.readingTime()).isInstanceOf(OffsetDateTime.class);
     }
+    @Test
+    void parsesNewPortalResponseIncludingUnavailableReadings() throws Exception {
+        JsonNode root = objectMapper.readTree("""
+                {"data":[
+                  {"STATION_ID":"CA01R","STATE_NAME":"Perlis","STATION_LOCATION":"Kangar, PERLIS",
+                   "API":23,"CLASS":"Good","LATITUDE":6.429928,"LONGITUDE":100.210937,
+                   "PARAM_SYMBOL":"**","RECORD_DT":"2026-12-01T17:00:00"},
+                  {"STATION_ID":"CA51S","STATE_NAME":"Sabah","STATION_LOCATION":"Kimanis, SABAH",
+                   "API":null,"CLASS":"N/A","PARAM_SYMBOL":"N/A","RECORD_DT":"2026-12-01T17:00:00"}
+                ]}
+                """);
+        DoeApimsService service = new DoeApimsService(
+                RestClient.create(),
+                new DoeApiProperties("https://example.invalid", Duration.ofMinutes(5)));
+        var readings = service.parseReadings(root);
+        assertThat(readings).hasSize(2);
+        AirQualityReading first = readings.get(0);
+        assertThat(first.stationId()).isEqualTo("CA01R");
+        assertThat(first.api()).isEqualTo(23);
+        assertThat(first.readingTime()).isEqualTo(OffsetDateTime.parse("2026-12-01T17:00:00+08:00"));
+        assertThat(first.pollutant()).isEqualTo("**");
+        assertThat(first.region()).isNull();
+        assertThat(readings.get(1).api()).isNull();
+        assertThat(readings.get(1).status()).isEqualTo("N/A");
+    }
+
+    @Test
+    void rejectsUnexpectedResponseShape() throws Exception {
+        DoeApimsService service = new DoeApimsService(
+                RestClient.create(),
+                new DoeApiProperties("https://example.invalid", Duration.ofMinutes(5)));
+        JsonNode root = objectMapper.readTree("{}");
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> service.parseReadings(root))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("missing data array");
+    }
 }
