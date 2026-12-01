@@ -14,7 +14,6 @@ import com.fit.apims.config.DoeApiProperties;
 import com.fit.apims.model.AirQualityReading;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
-import org.springframework.web.util.UriComponentsBuilder;
 import tools.jackson.databind.JsonNode;
 
 @Service
@@ -74,16 +73,7 @@ public class DoeApimsService {
     }
 
     private List<AirQualityReading> fetchFromDoe() {
-        URI uri = UriComponentsBuilder
-                .fromUriString(properties.url())
-                .queryParam("f", "json")
-                .queryParam("outFields", "*")
-                .queryParam("returnGeometry", false)
-                .queryParam("spatialRel", "esriSpatialRelIntersects")
-                .queryParam("where", "1=1")
-                .build()
-                .encode()
-                .toUri();
+        URI uri = URI.create(properties.url());
 
         JsonNode root = restClient.get()
                 .uri(uri)
@@ -91,20 +81,23 @@ public class DoeApimsService {
                 .body(JsonNode.class);
 
         if (root == null) {
-            return List.of();
+            throw new IllegalStateException("DOE APIMS returned an empty response");
         }
 
         if (root.has("error")) {
             throw new IllegalStateException("DOE APIMS returned an error: " + root.get("error"));
         }
 
-        JsonNode features = root.path("features");
-        if (!features.isArray()) {
-            throw new IllegalStateException("Unexpected DOE APIMS response: missing features array");
+        return parseReadings(root);
+    }
+
+    List<AirQualityReading> parseReadings(JsonNode root) {
+        JsonNode data = root.path("data");
+        if (!data.isArray()) {
+            throw new IllegalStateException("Unexpected DOE APIMS response: missing data array");
         }
 
-        return java.util.stream.StreamSupport.stream(features.spliterator(), false)
-                .map(feature -> feature.path("attributes"))
+        return java.util.stream.StreamSupport.stream(data.spliterator(), false)
                 .filter(JsonNode::isObject)
                 .map(this::mapReading)
                 .filter(Objects::nonNull)
@@ -118,14 +111,16 @@ public class DoeApimsService {
     }
 
     AirQualityReading mapReading(JsonNode attributes) {
+        String recordTime = text(attributes, "RECORD_DT");
         Long epochMillis = longValue(attributes, "DATETIME", "DATE_TIME", "READING_TIME");
 
         return new AirQualityReading(
                 text(attributes, "STATION_ID", "STATIONID"),
-                epochMillis == null
-                        ? null
-                        : LocalDateTime.ofInstant(Instant.ofEpochMilli(epochMillis), ZoneOffset.UTC)
-                                .atOffset(MALAYSIA_OFFSET),
+                recordTime != null
+                        ? LocalDateTime.parse(recordTime).atOffset(MALAYSIA_OFFSET)
+                        : epochMillis == null ? null
+                                : LocalDateTime.ofInstant(Instant.ofEpochMilli(epochMillis), ZoneOffset.UTC)
+                                        .atOffset(MALAYSIA_OFFSET),
                 integer(attributes, "API", "API_VALUE"),
                 text(attributes, "CLASS", "STATUS", "API_CLASS"),
                 text(attributes, "STATE_NAME", "STATE"),
@@ -135,7 +130,7 @@ public class DoeApimsService {
                 decimal(attributes, "LATITUDE", "LAT"),
                 text(attributes, "PLACE", "PLACE_NAME"),
                 text(attributes, "STATION_CATEGORY", "CATEGORY"),
-                text(attributes, "PARAM_SELECTED", "PARAMETER", "POLLUTANT"));
+                text(attributes, "PARAM_SELECTED", "PARAMETER", "POLLUTANT", "PARAM_SYMBOL"));
     }
 
     private String text(JsonNode node, String... names) {
